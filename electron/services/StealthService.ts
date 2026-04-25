@@ -284,6 +284,12 @@ export class StealthService {
 
       if (process.platform === "darwin") {
         win.setAlwaysOnTop(true, "screen-saver", 1)
+        win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
+        if (typeof win.setHiddenInMissionControl === "function") {
+          win.setHiddenInMissionControl(true)
+        }
+        // Ensure dock stays hidden (prevents Cmd-Tab detection)
+        app.dock?.hide()
       } else {
         win.setAlwaysOnTop(true, "screen-saver")
       }

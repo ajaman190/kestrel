@@ -79,18 +79,26 @@ export class CaptureService {
       console.error("Failed to load URL:", err)
     })
 
-    this.mainWindow.once("ready-to-show", () => {
+    this.mainWindow.once("ready-to-show", async () => {
       if (!this.mainWindow) return
+
+      // Apply content protection BEFORE showing — prevents any window of
+      // vulnerability where the app is visible to capture APIs
+      this.mainWindow.setContentProtection(true)
+
+      // Apply full stealth before showing the window
+      if (this.stealth) {
+        await this.stealth.applyToWindow(this.mainWindow!)
+      }
+
       this.centerWindow()
       this.mainWindow.showInactive() // Never steal focus from the active window
       this.isWindowVisible = true
       console.log("[Capture] Window ready and visible")
 
-      // Apply full stealth + start watchdog
+      // Start watchdog after showing
       if (this.stealth) {
-        this.stealth.applyToWindow(this.mainWindow!).then(() => {
-          this.stealth!.startWatchdog(this.mainWindow!)
-        })
+        this.stealth.startWatchdog(this.mainWindow!)
       }
     })
 
@@ -188,8 +196,9 @@ export class CaptureService {
     const primaryDisplay = screen.getPrimaryDisplay()
     const workArea = primaryDisplay.workAreaSize
     const maxWidth = Math.floor(workArea.width * 0.5)
+    const maxHeight = Math.floor(workArea.height * 0.8)
     const newWidth = Math.min(width + 32, maxWidth)
-    const newHeight = Math.ceil(height)
+    const newHeight = Math.min(Math.ceil(height), maxHeight)
     const maxX = workArea.width - newWidth
     const newX = Math.min(Math.max(currentX, 0), maxX)
     this.mainWindow.setBounds({ x: newX, y: currentY, width: newWidth, height: newHeight })
@@ -222,12 +231,15 @@ export class CaptureService {
   async takeScreenshot(): Promise<{ path: string; preview: string }> {
     const screenshotDesktop = (await import("screenshot-desktop")).default
 
-    // Hide window before capture
-    const wasVisible = this.isWindowVisible
-    if (wasVisible) this.hideWindow()
+    // Content protection (setContentProtection(true)) already makes this window
+    // invisible to screen capture APIs on macOS (sharingType=none) and Windows
+    // (WDA_EXCLUDEFROMCAPTURE). No need to hide/show the window — that causes
+    // visible flickering. Just capture directly.
 
-    // Small delay to ensure window is hidden
-    await new Promise((r) => setTimeout(r, 150))
+    // On macOS, re-enforce content protection right before capture to be safe.
+    if (this.mainWindow && !this.mainWindow.isDestroyed()) {
+      this.mainWindow.setContentProtection(true)
+    }
 
     try {
       const imgBuffer = await screenshotDesktop({ format: "png" })
@@ -244,11 +256,8 @@ export class CaptureService {
 
       const preview = await this.getImagePreview(filePath)
       return { path: filePath, preview }
-    } finally {
-      if (wasVisible) {
-        this.showWindow()
-        // reapplyAfterShow is called inside showWindow()
-      }
+    } catch (err) {
+      throw err
     }
   }
 

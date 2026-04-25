@@ -5,7 +5,7 @@ import type { STTService } from "./STTService"
 import type { CaptureService } from "./CaptureService"
 import type { ContextManager } from "./ContextManager"
 import type { SettingsService } from "./SettingsService"
-import { EVENTS } from "../config"
+import { EVENTS, SCREENSHOT_ANALYSIS_PROMPT } from "../config"
 
 type Mode = "autopilot" | "chat"
 type InputToggle = "screen" | "systemAudio" | "mic"
@@ -127,7 +127,7 @@ export class AssistantService {
       // Analyze screenshot with Gemini vision
       const description = await this.llm.analyzeImages(
         [screenshotPath],
-        "Describe what's visible on this screen in 1-2 concise sentences. Focus on the main content (code, document, application, website, etc)."
+        SCREENSHOT_ANALYSIS_PROMPT
       )
       this.context.addSeen(description)
       console.log(`[Assistant] Screen context: "${description.substring(0, 80)}…"`)
