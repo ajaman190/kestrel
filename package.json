@@ -1,5 +1,5 @@
 {
-  "name": "my-assistant",
+  "name": "kestrel",
   "version": "2.0.0",
   "private": true,
   "main": "./dist-electron/electron/main.js",
@@ -7,17 +7,18 @@
     "clean": "rimraf dist dist-electron",
     "dev": "vite",
     "build:renderer": "tsc && vite build",
-    "build:electron": "tsc -p electron/tsconfig.json",
-    "electron:dev": "tsc -p electron/tsconfig.json && cross-env NODE_ENV=development electron .",
-    "app:dev": "concurrently \"pnpm dev -- --port 5180\" \"wait-on http://localhost:5180 && pnpm electron:dev\"",
+    "build:electron": "tsc -p electron/tsconfig.json && cp -r electron/app-prompts dist-electron/",
+    "electron:dev": "tsc -p electron/tsconfig.json && cp -r electron/app-prompts dist-electron/ && cross-env NODE_ENV=development electron .",
+    "wait-port": "until curl -s http://127.0.0.1:5180 > /dev/null 2>&1; do sleep 0.5; done",
+    "app:dev": "concurrently \"pnpm dev -- --port 5180\" \"pnpm wait-port && pnpm electron:dev\"",
     "app:build": "pnpm clean && pnpm build:renderer && pnpm build:electron && electron-builder",
     "watch": "tsc -p electron/tsconfig.json --watch",
     "start": "pnpm app:dev",
     "dist": "pnpm app:build"
   },
   "build": {
-    "appId": "com.my-assistant.app",
-    "productName": "My Assistant",
+    "appId": "com.kestrel.app",
+    "productName": "Kestrel",
     "files": [
       "dist/**/*",
       "dist-electron/**/*",
