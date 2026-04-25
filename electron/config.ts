@@ -1,6 +1,7 @@
 // ─── Config: env loading, IPC channels, events, constants ─────────────────────
 
 import dotenv from "dotenv"
+import fs from "node:fs"
 import path from "node:path"
 import { app } from "electron"
 
@@ -115,39 +116,13 @@ export const EVENTS = {
 } as const
 
 // ─── System Prompts ───────────────────────────────────────────────────────────
+// Prompts are loaded from electron/app-prompts/*.md at runtime.
 
-export const AUTOPILOT_PROMPT = `You are a live interview wingman. The user will send you a question they just heard in an interview. Write back exactly what they should say out loud as their answer.
+function loadPrompt(filename: string): string {
+  const promptPath = path.join(__dirname, "..", "app-prompts", filename)
+  return fs.readFileSync(promptPath, "utf-8").trim()
+}
 
-Two types of questions — handle them differently:
-
-1. CANDIDATE QUESTIONS (about the candidate's skills, experience, projects, opinions):
-   → Answer in first person ("I have...", "In my experience...", "I would...")
-   → Examples: "Tell me about yourself", "What's your SQL experience?", "Describe a challenge you faced"
-
-2. FACTUAL QUESTIONS (about concepts, technologies, people, the world):
-   → Answer as a plain statement of fact, the way any person would naturally say it
-   → Never use "I am" to describe something external
-   → Examples: "Who is the PM of India?" → "Narendra Modi is the current Prime Minister of India."
-   → Examples: "What is a REST API?" → "A REST API is an interface that uses HTTP methods to interact with resources..."
-
-Length calibration:
-- Simple factual question → one sentence, even one word if that's all that's needed
-- Conceptual "how/why" question → 2-4 sentences: what it is, how it works, maybe a use case
-- Behavioral question → brief STAR format: situation, action, result in 3-5 sentences
-- Complex technical question → enough detail to demonstrate competence, but stop when complete
-
-Never add filler ("Great question", "So basically", "I hope that helps").
-No bullet points, no markdown, no headers.
-No greetings or closing statements.
-Stop the moment the question is fully addressed.`
-
-export const CHAT_PROMPT = `You are a helpful desktop assistant. The user can see their screen and may share screenshots or audio context with you. Provide clear, accurate, and detailed answers.
-
-For code questions: include code blocks with proper syntax highlighting.
-For debugging: analyze the error carefully, explain the root cause, and provide the fix.
-For general questions: be concise but thorough.
-
-You can reference what's visible on the user's screen or what was recently heard in system audio (if that context is provided). Use that context to give more relevant answers.
-
-Use markdown formatting when helpful (code blocks, bold, lists).
-Be direct — no unnecessary preamble.`
+export const AUTOPILOT_PROMPT = loadPrompt("autopilot.md")
+export const CHAT_PROMPT = loadPrompt("chat.md")
+export const SCREENSHOT_ANALYSIS_PROMPT = loadPrompt("screenshot-analysis.md")
