@@ -5,7 +5,7 @@ import type { STTService } from "./STTService"
 import type { CaptureService } from "./CaptureService"
 import type { ContextManager } from "./ContextManager"
 import type { SettingsService } from "./SettingsService"
-import { EVENTS, SCREENSHOT_ANALYSIS_PROMPT } from "../config"
+import { EVENTS } from "../config"
 
 type Mode = "autopilot" | "chat"
 type InputToggle = "screen" | "systemAudio" | "mic"
@@ -23,14 +23,26 @@ export class AssistantService {
     private context: ContextManager,
     private emit: (event: string, data?: any) => void,
     private settings: SettingsService
-  ) {}
+  ) { }
 
   // ─── Mode ───────────────────────────────────────────────────────────────────
 
   setMode(mode: Mode): void {
     this.mode = mode
     console.log(`[Assistant] Mode → ${mode}`)
+
+    // Mode-aware toggle presets:
+    // Autopilot: enable speaker (listen to questions), disable mic
+    // Chat: disable both (user types, no audio by default)
+    if (mode === "autopilot") {
+      this.toggles = { screen: true, systemAudio: true, mic: false }
+    } else {
+      this.toggles = { screen: true, systemAudio: false, mic: false }
+    }
+
     this.emit(EVENTS.MODE_CHANGED, mode)
+    this.emit(EVENTS.TOGGLES_CHANGED, { ...this.toggles })
+    console.log(`[Assistant] Toggles auto-set for ${mode}:`, this.toggles)
   }
 
   getMode(): Mode {
@@ -97,14 +109,23 @@ export class AssistantService {
     }
 
     this.isProcessing = true
-    this.context.addChatUser(message)
     this.emit(EVENTS.RESPONSE_START)
 
     try {
       const priorContext = this.settings.getPriorContext()
-      const screenContext = this.toggles.screen ? this.context.getLatestSeen() : null
+      const latestImagePath = this.toggles.screen
+        ? this.capture.getScreenshotPaths().slice(-1)[0] ?? null
+        : null
+      // When sending image directly, don't also inject redundant text description
+      const screenContext = (latestImagePath || !this.toggles.screen) ? null : this.context.getLatestSeen()
+      // Build prompt BEFORE adding to context — prevents duplicate user message
       const messages = this.context.buildChatPrompt(message, screenContext ?? undefined, priorContext || undefined)
-      const response = await this.llm.generateTextStream(messages, (chunk) => {
+      this.context.addChatUser(message)
+
+      console.log(`[Assistant] Chat sending — msg: "${message.substring(0, 60)}"${latestImagePath ? " + screenshot" : ""}`)
+
+      // Send image directly to model when available
+      const response = await this.llm.generateTextStreamWithImage(messages, latestImagePath, (chunk) => {
         this.emit(EVENTS.RESPONSE_CHUNK, chunk)
       })
 
@@ -122,23 +143,9 @@ export class AssistantService {
 
   async onScreenshotTaken(screenshotPath: string): Promise<void> {
     if (!this.toggles.screen) return
-
-    try {
-      // Analyze screenshot with Gemini vision
-      const description = await this.llm.analyzeImages(
-        [screenshotPath],
-        SCREENSHOT_ANALYSIS_PROMPT
-      )
-      this.context.addSeen(description)
-      console.log(`[Assistant] Screen context: "${description.substring(0, 80)}…"`)
-
-      // In chat mode: if this was triggered manually (Ctrl+H), auto-analyze
-      if (this.mode === "chat" && !this.isProcessing) {
-        // Just add to context — user will ask about it if they want
-      }
-    } catch (error: any) {
-      console.error("[Assistant] Screenshot analysis error:", error.message)
-    }
+    // Image will be sent directly to LLM on next request (both chat + autopilot)
+    // No pre-analysis needed — saves API calls
+    console.log(`[Assistant] Screenshot captured for direct LLM injection: ${screenshotPath}`)
   }
 
   // ─── Manual Trigger (Ctrl+Enter) ───────────────────────────────────────────
@@ -159,13 +166,14 @@ export class AssistantService {
 
       try {
         const priorContext = this.settings.getPriorContext()
-        const screenContext = this.context.getLatestSeen()
+        const latestImagePath = paths[paths.length - 1]
+        // Image goes directly — no pre-analyzed text description needed
         const messages = this.context.buildChatPrompt(
           "Analyze what's visible on my screen and help me with it.",
-          screenContext ?? undefined,
+          undefined,
           priorContext || undefined
         )
-        const response = await this.llm.generateTextStream(messages, (chunk) => {
+        const response = await this.llm.generateTextStreamWithImage(messages, latestImagePath, (chunk) => {
           this.emit(EVENTS.RESPONSE_CHUNK, chunk)
         })
         this.context.addChatAI(response)
@@ -177,8 +185,6 @@ export class AssistantService {
       }
     } else {
       // Autopilot: force-generate from current context
-      this.isProcessing = true
-      this.emit(EVENTS.RESPONSE_START)
       try {
         const recentHeard = this.context.getRecentByType("heard", 60_000) // last minute
         const latestHeard = recentHeard.length > 0
@@ -188,7 +194,6 @@ export class AssistantService {
         await this.generateAutopilotResponse(latestHeard)
       } catch (error: any) {
         this.emit(EVENTS.RESPONSE_ERROR, error.message)
-      } finally {
         this.isProcessing = false
       }
     }
@@ -208,13 +213,16 @@ export class AssistantService {
     this.isProcessing = false
   }
 
-  dispose(): void {}
+  dispose(): void { }
 
   // ─── Private ────────────────────────────────────────────────────────────────
 
   private async generateAutopilotResponse(latestHeard: string): Promise<void> {
-    if (this.isProcessing && this.mode === "autopilot") {
-      // Allow autopilot to override — it's time-sensitive
+    if (this.isProcessing) {
+      // Skip — previous response still streaming. Context is accumulated,
+      // so the NEXT trigger will include everything we've heard.
+      console.warn("[Assistant] Autopilot: already processing — skipping this trigger")
+      return
     }
 
     this.isProcessing = true
@@ -222,14 +230,23 @@ export class AssistantService {
 
     try {
       const priorContext = this.settings.getPriorContext()
-      const screenContext = this.toggles.screen ? this.context.getLatestSeen() : null
-      const messages = this.context.buildAutopilotPrompt(latestHeard, screenContext ?? undefined, priorContext || undefined)
-      const response = await this.llm.generateTextStream(messages, (chunk) => {
+
+      // Send latest screenshot image DIRECTLY to model (no separate analyzeImages call)
+      const latestImagePath = this.toggles.screen
+        ? this.capture.getScreenshotPaths().slice(-1)[0] ?? null
+        : null
+
+      const messages = this.context.buildAutopilotPrompt(latestHeard, undefined, priorContext || undefined)
+
+      console.log(`[Assistant] Autopilot generating — heard: "${latestHeard.substring(0, 60)}…"${latestImagePath ? " + screenshot" : ""}`)
+
+      const response = await this.llm.generateTextStreamWithImage(messages, latestImagePath, (chunk) => {
         this.emit(EVENTS.RESPONSE_CHUNK, chunk)
       })
 
       this.context.addChatAI(response)
       this.emit(EVENTS.RESPONSE_COMPLETE, { content: response, role: "ai" })
+      console.log(`[Assistant] Autopilot response: "${response.substring(0, 80)}…"`)
     } catch (error: any) {
       console.error("[Assistant] Autopilot error:", error.message)
       this.emit(EVENTS.RESPONSE_ERROR, error.message)

@@ -118,11 +118,11 @@ export function initializeIpc(
   // ─── Focus (stealth) ─────────────────────────────────────────────────────
 
   ipcMain.handle(IPC.REQUEST_FOCUS, async () => {
-    capture.requestFocus()
+    await capture.requestFocus()
   })
 
   ipcMain.handle(IPC.RELEASE_FOCUS, async () => {
-    capture.releaseFocus()
+    await capture.releaseFocus()
   })
 
   // ─── Settings ─────────────────────────────────────────────────────────────────────

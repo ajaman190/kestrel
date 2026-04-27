@@ -69,6 +69,12 @@ export function useAssistant(): UseAssistantReturn {
       }),
       api.onResponseError((error) => {
         setIsLoading(false)
+        // Remove empty ghost AI message from failed stream
+        const sid = streamingIdRef.current
+        if (sid) {
+          setMessages((prev) => prev.filter((m) => !(m.id === sid && !m.content.trim())))
+          streamingIdRef.current = null
+        }
         setMessages((prev) => [
           ...prev,
           { id: newId(), role: "system", content: `Error: ${error}`, timestamp: Date.now() },

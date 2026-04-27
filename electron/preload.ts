@@ -63,4 +63,5 @@ contextBridge.exposeInMainWorld("electronAPI", {
   onTranscription: onEvent("transcription"),
   onResetView: onEvent("reset-view"),
   onClickThroughChanged: onEvent("click-through-changed"),
+  onPassthroughChanged: onEvent("passthrough-changed"),
 })

@@ -1,4 +1,4 @@
-// ─── CaptureService: screenshots + window management ──────────────────────────
+﻿// ─── CaptureService: screenshots + window management ──────────────────────────
 
 import { BrowserWindow, screen, Tray, Menu, nativeImage, app } from "electron"
 import path from "node:path"
@@ -11,7 +11,7 @@ import type { StealthService } from "./StealthService"
 const isDev = process.env.NODE_ENV === "development"
 const startUrl = isDev
   ? "http://localhost:5180"
-  : `file://${path.join(__dirname, "../dist/index.html")}`
+  : `file://${path.join(__dirname, "../../../dist/index.html")}`
 
 const MAX_SCREENSHOTS = 5
 
@@ -22,6 +22,7 @@ export class CaptureService {
   private windowPosition: { x: number; y: number } | null = null
   private windowSize: { width: number; height: number } | null = null
   private clickThroughEnabled = false
+  private passthroughEnabled = false
   private screenshotQueue: string[] = []
   private screenshotDir: string
   private step = 50
@@ -34,7 +35,6 @@ export class CaptureService {
     }
   }
 
-  // ─── Window Management ──────────────────────────────────────────────────────
 
   createWindow(): BrowserWindow {
     if (this.mainWindow) return this.mainWindow
@@ -82,21 +82,17 @@ export class CaptureService {
     this.mainWindow.once("ready-to-show", async () => {
       if (!this.mainWindow) return
 
-      // Apply content protection BEFORE showing — prevents any window of
-      // vulnerability where the app is visible to capture APIs
       this.mainWindow.setContentProtection(true)
 
-      // Apply full stealth before showing the window
       if (this.stealth) {
         await this.stealth.applyToWindow(this.mainWindow!)
       }
 
       this.centerWindow()
-      this.mainWindow.showInactive() // Never steal focus from the active window
+      this.mainWindow.showInactive()
       this.isWindowVisible = true
       console.log("[Capture] Window ready and visible")
 
-      // Start watchdog after showing
       if (this.stealth) {
         this.stealth.startWatchdog(this.mainWindow!)
       }
@@ -110,26 +106,23 @@ export class CaptureService {
     return this.mainWindow
   }
 
-  /** Inject stealth service (optional — stealth is opt-in) */
   setStealth(stealth: StealthService): void {
     this.stealth = stealth
   }
 
-  // ─── Focus Management (delegates to stealth for NOACTIVATE handling) ─────
-
-  requestFocus(): void {
+  async requestFocus(): Promise<void> {
     if (!this.mainWindow || this.mainWindow.isDestroyed()) return
     if (this.stealth) {
-      this.stealth.requestFocus(this.mainWindow)
+      await this.stealth.requestFocus(this.mainWindow)
     } else {
       this.mainWindow.focus()
     }
   }
 
-  releaseFocus(): void {
+  async releaseFocus(): Promise<void> {
     if (!this.mainWindow || this.mainWindow.isDestroyed()) return
     if (this.stealth) {
-      this.stealth.releaseFocus(this.mainWindow)
+      await this.stealth.releaseFocus(this.mainWindow)
     }
   }
 
@@ -153,8 +146,7 @@ export class CaptureService {
     }
     this.mainWindow.showInactive()
     this.isWindowVisible = true
-
-    // Re-apply stealth — Windows resets WDA on show()
+    // re-apply stealth — Windows resets WDA on show()
     if (this.stealth) {
       this.stealth.reapplyAfterShow(this.mainWindow)
     }
@@ -181,10 +173,10 @@ export class CaptureService {
     if (!this.mainWindow || this.mainWindow.isDestroyed()) return
     const bounds = this.mainWindow.getBounds()
     switch (direction) {
-      case "left":  bounds.x -= this.step; break
+      case "left": bounds.x -= this.step; break
       case "right": bounds.x += this.step; break
-      case "up":    bounds.y -= this.step; break
-      case "down":  bounds.y += this.step; break
+      case "up": bounds.y -= this.step; break
+      case "down": bounds.y += this.step; break
     }
     this.mainWindow.setBounds(bounds)
     this.windowPosition = { x: bounds.x, y: bounds.y }
@@ -209,10 +201,9 @@ export class CaptureService {
   centerAndShow(): void {
     if (!this.mainWindow || this.mainWindow.isDestroyed()) return
     this.centerWindow()
-    this.mainWindow.showInactive() // Never steal focus from the active window
+    this.mainWindow.showInactive() // showInactive: never steal focus
     this.isWindowVisible = true
-
-    // Re-apply stealth — Windows resets WDA on show()
+    // re-apply stealth — Windows resets WDA on show()
     if (this.stealth) {
       this.stealth.reapplyAfterShow(this.mainWindow)
     }
@@ -221,9 +212,29 @@ export class CaptureService {
   toggleClickThrough(): void {
     if (!this.mainWindow || this.mainWindow.isDestroyed()) return
     this.clickThroughEnabled = !this.clickThroughEnabled
-    this.mainWindow.setIgnoreMouseEvents(this.clickThroughEnabled, { forward: true })
+    // Respect passthrough mode — don't re-enable mouse if passthrough is on
+    if (!this.passthroughEnabled) {
+      this.mainWindow.setIgnoreMouseEvents(this.clickThroughEnabled, { forward: true })
+    }
     this.mainWindow.webContents.send(EVENTS.CLICK_THROUGH_CHANGED, this.clickThroughEnabled)
     console.log(`[Capture] Click-through: ${this.clickThroughEnabled ? "ON" : "OFF"}`)
+  }
+
+  /** Toggle ghost mode: both mouse clicks AND keyboard passthrough simultaneously. */
+  async togglePassthrough(): Promise<void> {
+    if (!this.mainWindow || this.mainWindow.isDestroyed()) return
+    this.passthroughEnabled = !this.passthroughEnabled
+
+    if (this.passthroughEnabled) {
+      this.mainWindow.setIgnoreMouseEvents(true, { forward: true })
+      if (this.stealth) await this.stealth.releaseFocus(this.mainWindow)
+    } else {
+      this.mainWindow.setIgnoreMouseEvents(this.clickThroughEnabled, { forward: true })
+      // Keyboard will be re-requested naturally on next input focus
+    }
+
+    this.mainWindow.webContents.send(EVENTS.PASSTHROUGH_CHANGED, this.passthroughEnabled)
+    console.log(`[Capture] Ghost passthrough: ${this.passthroughEnabled ? "ON" : "OFF"}`)
   }
 
   // ─── Screenshots ────────────────────────────────────────────────────────────
@@ -231,12 +242,7 @@ export class CaptureService {
   async takeScreenshot(): Promise<{ path: string; preview: string }> {
     const screenshotDesktop = (await import("screenshot-desktop")).default
 
-    // Content protection (setContentProtection(true)) already makes this window
-    // invisible to screen capture APIs on macOS (sharingType=none) and Windows
-    // (WDA_EXCLUDEFROMCAPTURE). No need to hide/show the window — that causes
-    // visible flickering. Just capture directly.
-
-    // On macOS, re-enforce content protection right before capture to be safe.
+    // on macOS, re-enforce content protection before capture
     if (this.mainWindow && !this.mainWindow.isDestroyed()) {
       this.mainWindow.setContentProtection(true)
     }
@@ -247,11 +253,10 @@ export class CaptureService {
       const filePath = path.join(this.screenshotDir, fileName)
       await fs.promises.writeFile(filePath, imgBuffer)
 
-      // Manage queue (FIFO, max 5)
       this.screenshotQueue.push(filePath)
       while (this.screenshotQueue.length > MAX_SCREENSHOTS) {
         const old = this.screenshotQueue.shift()!
-        await fs.promises.unlink(old).catch(() => {})
+        await fs.promises.unlink(old).catch(() => { })
       }
 
       const preview = await this.getImagePreview(filePath)
@@ -278,7 +283,7 @@ export class CaptureService {
     try {
       const idx = this.screenshotQueue.indexOf(filePath)
       if (idx !== -1) this.screenshotQueue.splice(idx, 1)
-      await fs.promises.unlink(filePath).catch(() => {})
+      await fs.promises.unlink(filePath).catch(() => { })
       return { success: true }
     } catch (error: any) {
       return { success: false, error: error.message }
@@ -291,31 +296,31 @@ export class CaptureService {
 
   clearScreenshots(): void {
     for (const p of this.screenshotQueue) {
-      fs.promises.unlink(p).catch(() => {})
+      fs.promises.unlink(p).catch(() => { })
     }
     this.screenshotQueue = []
   }
 
-  // ─── Tray ───────────────────────────────────────────────────────────────────
-
   createTray(): void {
     try {
-      const icon = nativeImage.createEmpty()
+      const icon = nativeImage.createFromDataURL(
+        "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAABHNCSVQICAgIfAhkiAAAAAlwSFlzAAAAdgAAAHYBTnsmCAAAABl0RVh0U29mdHdhcmUAd3d3Lmlua3NjYXBlLm9yZ5vuPBoAAABWSURBVDiNY/z//z8DJYCJgUJAuQEsQ0QDWIaIBrAMEQ1gGSIawDJENIBlAMsQ0QCWIaIBLENEA1iGiAawDBENYBkiGsAyRDSAZYhoAMsQ0YD/1DYAAIjzEBmn3Wt3AAAAAElFTkSuQmCC"
+      )
       this.tray = new Tray(icon)
-      this.tray.setToolTip("My Assistant")
+      this.tray.setToolTip("Kestrel — Ctrl+B to show/hide")
       const contextMenu = Menu.buildFromTemplate([
-        { label: "Show/Hide", click: () => this.toggleWindow() },
-        { label: "Take Screenshot", click: () => this.takeScreenshot() },
+        { label: "Show / Hide  (Ctrl+B)", click: () => this.toggleWindow() },
+        { label: "Take Screenshot  (Ctrl+H)", click: () => this.takeScreenshot() },
         { type: "separator" },
-        { label: "Quit", click: () => app.quit() },
+        { label: "Quit Kestrel", click: () => app.quit() },
       ])
       this.tray.setContextMenu(contextMenu)
+      this.tray.on("double-click", () => this.toggleWindow())
     } catch (err) {
       console.warn("[Capture] Tray creation failed:", err)
     }
   }
 
-  // ─── Private ────────────────────────────────────────────────────────────────
 
   private centerWindow(): void {
     if (!this.mainWindow || this.mainWindow.isDestroyed()) return

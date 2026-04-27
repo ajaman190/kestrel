@@ -1,42 +1,9 @@
-// ─── StealthService: comprehensive anti-detection for proctoring evasion ──────
-//
-// ┌────────────────────────────────────────────────────────────────────────────┐
-// │ Layer            │ Windows 11          │ macOS 14+       │ Linux          │
-// ├────────────────────────────────────────────────────────────────────────────┤
-// │ Screen capture   │ WDA_EXCLUDE (0x11)  │ sharingType=none│ best-effort    │
-// │                  │ + setContentProtect │ + setContentProt│ setContentProt │
-// │ Window enum      │ WS_EX_TOOLWINDOW    │ hiddenMissionCtl│ SKIP_TASKBAR   │
-// │                  │ WS_EX_LAYERED       │                 │ SKIP_PAGER     │
-// │ Active window    │ setFocusable(false) │ dock.hide()     │ NOTIFICATION   │
-// │                  │ → WS_EX_NOACTIVATE  │ → accessory pol │ window type    │
-// │ Process disguise │ empty title + name  │ dock.hide()     │ /proc/self/comm│
-// │ DWM/Peek         │ DWMWA_PEEK (12)     │ n/a             │ n/a            │
-// │ Always on top    │ HWND_TOPMOST + API  │ screen-saver lv │ screen-saver   │
-// │ Watchdog (2s)    │ Electron-native     │ Electron-native │ Electron-native│
-// └────────────────────────────────────────────────────────────────────────────┘
-//
-// Focus management (Windows):
-//   setFocusable(false) prevents the window from becoming the foreground
-//   window — proctoring's GetForegroundWindow() returns the exam window.
-//   Mouse clicks still work. For keyboard input (Chat mode), the renderer
-//   calls requestFocus() before typing and releaseFocus() after.
-//
-// macOS ScreenCaptureKit:
-//   macOS 14+ (Sonoma): sharingType=none now blocks ScreenCaptureKit ✓
-//   macOS 13 and earlier: ScreenCaptureKit CAN bypass sharingType=none.
-//   dock.hide() sets NSApp.activationPolicy = .accessory, so the app is
-//   NOT reported by NSWorkspace.frontmostApplication.
-//
-// Watchdog:
-//   Uses ONLY Electron-native APIs (no PowerShell). This eliminates detectable
-//   powershell.exe process spawning from the watchdog cycle. PowerShell is used
-//   exactly ONCE at startup for Win32 layers with no Electron equivalent.
+﻿// StealthService: Win32 stealth + keyboard routing bridge
 
 import { app, BrowserWindow } from "electron"
-import { execFile } from "child_process"
+import { spawn, execFile } from "child_process"
+import type { ChildProcessWithoutNullStreams } from "child_process"
 import fs from "node:fs"
-
-// ─── Process disguise names (blend with real system processes) ─────────────────
 
 const DISGUISE: Record<string, string> = {
   win32: "Windows Shell Experience Host",
@@ -46,13 +13,11 @@ const DISGUISE: Record<string, string> = {
 
 const DISGUISE_NAME = DISGUISE[process.platform] ?? "system"
 
-// ─── C# interop (Windows only — compiled once, used once at startup) ──────────
-
 const WIN32_TYPES = `
 Add-Type -TypeDefinition @"
 using System;
 using System.Runtime.InteropServices;
-public class StealthAPI {
+public class Win32Interop {
     [DllImport("user32.dll", SetLastError=true)]
     public static extern bool SetWindowDisplayAffinity(IntPtr hWnd, uint dwAffinity);
 
@@ -70,38 +35,70 @@ public class StealthAPI {
 
     [DllImport("user32.dll", CharSet=CharSet.Unicode)]
     public static extern bool SetWindowText(IntPtr hWnd, string text);
+
+    [DllImport("user32.dll")]
+    public static extern IntPtr GetForegroundWindow();
+
+    [DllImport("user32.dll")]
+    public static extern uint GetWindowThreadProcessId(IntPtr hWnd, IntPtr lpdwProcessId);
+
+    [DllImport("user32.dll")]
+    public static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
+
+    [DllImport("user32.dll")]
+    public static extern IntPtr SetFocus(IntPtr hWnd);
 }
 "@ -ErrorAction SilentlyContinue
 `
 
-// ─── PowerShell script: one-time init (the ONLY PS call in the lifetime) ──────
-
-function buildInitScript(hwnd: string): string {
+//
+// PS bridge stdin commands: focus:<hwnd> | release:<hwnd>:<prevH>:<threadId> | exit
+function buildCombinedScript(hwnd: string): string {
   return `${WIN32_TYPES}
 $h = [IntPtr][Int64]${hwnd}
 
-# 1. WDA_EXCLUDEFROMCAPTURE (0x11) — invisible to ALL capture APIs
-[StealthAPI]::SetWindowDisplayAffinity($h, 0x11) | Out-Null
+# Phase 1: Apply stealth layers
+[Win32Interop]::SetWindowDisplayAffinity($h, 0x11) | Out-Null
+$v = 1; [Win32Interop]::DwmSetWindowAttribute($h, 12, [ref]$v, 4) | Out-Null
+$s = [Win32Interop]::GetWindowLongPtr($h, -20)
+[Win32Interop]::SetWindowLongPtr($h, -20, $s -bor 0x80 -bor 0x80000 -bor 0x08000000) | Out-Null
+[Win32Interop]::SetWindowPos($h, [IntPtr](-1), 0, 0, 0, 0, 0x13) | Out-Null
+[Win32Interop]::SetWindowText($h, '') | Out-Null
+Write-Host "init-ok"
+[Console]::Out.Flush()
 
-# 2. DWMWA_EXCLUDED_FROM_PEEK (12) — hidden from Aero Peek / Alt-Tab thumbnails
-$v = 1; [StealthAPI]::DwmSetWindowAttribute($h, 12, [ref]$v, 4) | Out-Null
-
-# 3. Window styles: TOOLWINDOW (0x80) + LAYERED (0x80000) + NOACTIVATE (0x08000000)
-#    NOACTIVATE at Win32 level — prevents window from becoming foreground on click
-$s = [StealthAPI]::GetWindowLongPtr($h, -20)
-[StealthAPI]::SetWindowLongPtr($h, -20, $s -bor 0x80 -bor 0x80000 -bor 0x08000000) | Out-Null
-
-# 4. HWND_TOPMOST via SetWindowPos (SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE = 0x13)
-[StealthAPI]::SetWindowPos($h, [IntPtr](-1), 0, 0, 0, 0, 0x13) | Out-Null
-
-# 5. Clear window title at Win32 level
-[StealthAPI]::SetWindowText($h, '') | Out-Null
-
-Write-Output 'init-ok'
+# Phase 2: Bridge loop â€” AttachThreadInput keyboard routing
+Write-Host "ready"
+[Console]::Out.Flush()
+while ($true) {
+    $line = [Console]::In.ReadLine()
+    if ($null -eq $line -or $line -eq 'exit') { break }
+    $parts = $line.Split(':')
+    if ($parts.Count -lt 2) { Write-Host 'err'; [Console]::Out.Flush(); continue }
+    $cmd  = $parts[0]
+    $ourH = [IntPtr][Int64]$parts[1]
+    $ourT = [Win32Interop]::GetWindowThreadProcessId($ourH, [IntPtr]::Zero)
+    if ($cmd -eq 'focus') {
+        $fgH  = [Win32Interop]::GetForegroundWindow()
+        $fgT  = [Win32Interop]::GetWindowThreadProcessId($fgH, [IntPtr]::Zero)
+        [Win32Interop]::AttachThreadInput($ourT, $fgT, $true)  | Out-Null
+        [Win32Interop]::SetFocus($ourH) | Out-Null
+        Write-Host "ok:$([Int64]$fgH):$fgT"
+        [Console]::Out.Flush()
+    } elseif ($cmd -eq 'release' -and $parts.Count -ge 4) {
+        $prevH = [IntPtr][Int64]$parts[2]
+        $fgT   = [uint32]$parts[3]
+        [Win32Interop]::SetFocus($prevH)  | Out-Null
+        [Win32Interop]::AttachThreadInput($ourT, $fgT, $false) | Out-Null
+        Write-Host 'ok'
+        [Console]::Out.Flush()
+    } else {
+        Write-Host 'err'
+        [Console]::Out.Flush()
+    }
+}
 `
 }
-
-// ─── Helpers ──────────────────────────────────────────────────────────────────
 
 function getNativeHandle(win: BrowserWindow): string {
   const buf = win.getNativeWindowHandle()
@@ -109,21 +106,6 @@ function getNativeHandle(win: BrowserWindow): string {
     return buf.readBigUInt64LE(0).toString()
   }
   return buf.readUInt32LE(0).toString()
-}
-
-function runPS(script: string): Promise<string> {
-  return new Promise((resolve) => {
-    execFile(
-      "powershell",
-      ["-NonInteractive", "-NoProfile", "-WindowStyle", "Hidden", "-Command", script],
-      { timeout: 15_000, windowsHide: true },
-      (err, stdout, stderr) => {
-        if (err) console.error("[Stealth] PS error:", err.message)
-        if (stderr?.trim()) console.error("[Stealth] PS stderr:", stderr.trim())
-        resolve(stdout.trim())
-      }
-    )
-  })
 }
 
 function runXProp(windowId: string, args: string[]): Promise<void> {
@@ -135,80 +117,63 @@ function runXProp(windowId: string, args: string[]): Promise<void> {
   })
 }
 
-// ─── StealthService ───────────────────────────────────────────────────────────
-
 export class StealthService {
   private hwnd: string | null = null
   private watchdogTimer: ReturnType<typeof setInterval> | null = null
   private enabled = true
-  private focusAllowed = false // Focus guard: prevents unwanted activation
+  private focusAllowed = false
   private focusGuardTimeout: ReturnType<typeof setTimeout> | null = null
 
-  // ─── Lifecycle ────────────────────────────────────────────────────────────
+  private psBridge: ChildProcessWithoutNullStreams | null = null
+  private bridgeReady = false
+  private bridgeBuffer = ""
+  private bridgeQueue: Array<(response: string) => void> = []
+  // Saved fg thread ID for release (set per requestFocus call)
+  private savedFgHwnd: string | null = null
+  private savedFgThreadId: string | null = null
 
-  /**
-   * Apply FULL stealth. Call once after window creation (in ready-to-show).
-   * This is the only method that spawns PowerShell (Windows, one time).
-   */
   async applyToWindow(win: BrowserWindow): Promise<void> {
-    console.log("[Stealth] Applying full stealth…")
+    console.log("[Stealth] Applying full stealthâ€¦")
     this.hwnd = null
 
-    // ── Cross-platform: Electron native ─────────────────────────────────
     win.setContentProtection(true)
     win.setTitle("")
     win.on("page-title-updated", (e) => e.preventDefault())
     app.setName(DISGUISE_NAME)
     process.title = DISGUISE_NAME
 
-    // ── Focus guard (all platforms) ──────────────────────────────────────
-    // Intercept any unwanted focus gain and immediately blur.
-    // This prevents the behind-window flicker: if OS/Electron gives us focus
-    // despite NOACTIVATE, we release it before the next frame.
     this.installFocusGuard(win)
 
-    // ── Windows 11 ──────────────────────────────────────────────────────
     if (process.platform === "win32") {
-      // Prevent window from becoming foreground (proctoring sees exam window)
-      // Mouse clicks still work; keyboard needs requestFocus()/releaseFocus()
+      // WS_EX_NOACTIVATE set ONCE here and NEVER removed â€” not even during
+      // typing. Keyboard routing is handled by AttachThreadInput in bridge.
       win.setFocusable(false)
 
-      // One-time native stealth via PowerShell (the only PS call ever)
       const hwnd = this.getHandle(win)
-      console.log(`[Stealth] HWND ${hwnd} — applying Win32 layers…`)
-      const result = await runPS(buildInitScript(hwnd))
-      console.log(`[Stealth] Win32: ${result}`)
+      console.log(`[Stealth] HWND ${hwnd} â€” spawning combined stealth+bridgeâ€¦`)
+      await this.spawnBridge(hwnd)
     }
 
-    // ── macOS ───────────────────────────────────────────────────────────
     if (process.platform === "darwin") {
-      // Highest non-debug window level
       win.setAlwaysOnTop(true, "screen-saver", 1)
-      // Visible on all Spaces including fullscreen apps
       win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
-      // Hidden from Mission Control (Electron 32+)
       if (typeof win.setHiddenInMissionControl === "function") {
         win.setHiddenInMissionControl(true)
       }
-      // Hide from Dock + Cmd-Tab. Sets activationPolicy to .accessory
-      // so NSWorkspace.frontmostApplication does NOT return our app.
       app.dock?.hide()
       console.log("[Stealth] macOS: full stealth (screen-saver + dock.hide + missionCtrl)")
     }
 
-    // ── Linux ───────────────────────────────────────────────────────────
     if (process.platform === "linux") {
       win.setAlwaysOnTop(true, "screen-saver")
       win.setSkipTaskbar(true)
 
-      // Disguise process name via /proc/self/comm (what ps/top shows)
       try {
         fs.writeFileSync("/proc/self/comm", "gnome-shell\n")
       } catch {
-        // Non-fatal: /proc/self/comm may not be writable
+        // Non-fatal
       }
 
-      // X11: set window type + state hints (hides from task switchers)
       if (process.env.XDG_SESSION_TYPE !== "wayland") {
         const xid = this.getLinuxWindowId(win)
         if (xid) {
@@ -227,26 +192,90 @@ export class StealthService {
       console.log("[Stealth] Linux: stealth applied (best-effort)")
     }
 
-    console.log("[Stealth] Full stealth applied ✓")
+    console.log("[Stealth] Full stealth applied âœ“")
+  }
+  private spawnBridge(hwnd: string): Promise<void> {
+    return new Promise((resolve) => {
+      const ps = spawn(
+        "powershell",
+        ["-NonInteractive", "-NoProfile", "-WindowStyle", "Hidden",
+          "-Command", buildCombinedScript(hwnd)],
+        { windowsHide: true, stdio: ["pipe", "pipe", "pipe"] }
+      ) as ChildProcessWithoutNullStreams
+
+      this.psBridge = ps
+      let initOk = false
+      let resolved = false
+
+      ps.stdout.on("data", (chunk: Buffer) => {
+        this.bridgeBuffer += chunk.toString()
+        const lines = this.bridgeBuffer.split("\n")
+        this.bridgeBuffer = lines.pop() ?? ""
+
+        for (const line of lines) {
+          const t = line.trim()
+          if (!t) continue
+
+          if (!initOk && t === "init-ok") {
+            initOk = true
+            console.log("[Stealth] Win32 stealth applied")
+            continue
+          }
+          if (!this.bridgeReady && t === "ready") {
+            this.bridgeReady = true
+            console.log("[Stealth] PS bridge ready â€” AttachThreadInput routing active")
+            if (!resolved) { resolved = true; resolve() }
+            continue
+          }
+          // Bridge command responses (ok:... or err)
+          if (this.bridgeQueue.length > 0) {
+            const cb = this.bridgeQueue.shift()!
+            cb(t)
+          }
+        }
+      })
+
+      ps.stderr.on("data", (d: Buffer) => {
+        const msg = d.toString().trim()
+        if (msg) console.error("[Stealth] PS stderr:", msg)
+      })
+
+      ps.on("error", (err) => {
+        console.error("[Stealth] PS bridge error:", err.message)
+        this.psBridge = null
+        this.bridgeReady = false
+        if (!resolved) { resolved = true; resolve() } // don't hang app
+      })
+
+      ps.on("exit", (code) => {
+        console.warn("[Stealth] PS bridge exited:", code)
+        this.psBridge = null
+        this.bridgeReady = false
+      })
+
+      // Safety timeout â€” if PS takes > 8s, unblock anyway
+      setTimeout(() => {
+        if (!resolved) { resolved = true; resolve() }
+      }, 8_000)
+    })
   }
 
-  /**
-   * Re-apply stealth after hide→show. Uses ONLY Electron-native APIs (fast, no PS).
-   *
-   * CRITICAL: Windows resets SetWindowDisplayAffinity when a window is shown
-   * after being hidden. Electron's setContentProtection(true) on v33+ calls
-   * WDA_EXCLUDEFROMCAPTURE internally, so no PowerShell needed for reapply.
-   */
+  private bridgeCommand(cmd: string): Promise<string> {
+    return new Promise((resolve) => {
+      if (!this.psBridge || !this.bridgeReady) {
+        resolve("err")
+        return
+      }
+      this.bridgeQueue.push(resolve)
+      this.psBridge.stdin.write(cmd + "\n")
+    })
+  }
+
   reapplyAfterShow(win: BrowserWindow): void {
     if (!this.enabled || !win || win.isDestroyed()) return
 
     win.setContentProtection(true)
     win.setTitle("")
-
-    // NOTE: setFocusable(false) is NOT called here. After hide→show, the
-    // WS_EX_NOACTIVATE style set at init persists. Calling setFocusable
-    // during reapply causes the focus flicker bug. The focus guard handles
-    // any edge cases where focus leaks through.
 
     if (process.platform === "darwin") {
       win.setAlwaysOnTop(true, "screen-saver", 1)
@@ -259,10 +288,6 @@ export class StealthService {
     }
   }
 
-  /**
-   * Watchdog: re-enforce stealth every 2s using Electron-native APIs ONLY.
-   * No PowerShell, no child processes — completely undetectable.
-   */
   startWatchdog(win: BrowserWindow): void {
     this.stopWatchdog()
 
@@ -272,15 +297,8 @@ export class StealthService {
         return
       }
 
-      // All Electron-native — no external processes
       win.setContentProtection(true)
       win.setTitle("")
-
-      // NOTE: Do NOT call setFocusable(false) here.
-      // Repeatedly toggling focusable causes focus state transitions
-      // that make the behind-window flicker between active/inactive.
-      // WS_EX_NOACTIVATE is set once at init via Win32 API and the
-      // focusGuard event handler prevents any unwanted focus gain.
 
       if (process.platform === "darwin") {
         win.setAlwaysOnTop(true, "screen-saver", 1)
@@ -288,7 +306,6 @@ export class StealthService {
         if (typeof win.setHiddenInMissionControl === "function") {
           win.setHiddenInMissionControl(true)
         }
-        // Ensure dock stays hidden (prevents Cmd-Tab detection)
         app.dock?.hide()
       } else {
         win.setAlwaysOnTop(true, "screen-saver")
@@ -305,59 +322,60 @@ export class StealthService {
     }
   }
 
-  // ─── Focus Management ─────────────────────────────────────────────────────
-  //
-  // On Windows, setFocusable(false) sets WS_EX_NOACTIVATE, which prevents the
-  // window from becoming the foreground window. Mouse clicks still work, but
-  // keyboard input requires temporarily granting focus.
-  //
-  // On macOS, dock.hide() already prevents the app from being reported as
-  // frontmostApplication, so no focus juggling is needed.
-  //
-  // Call requestFocus() when the chat input gains focus.
-  // Call releaseFocus() when the chat input loses focus or message is sent.
 
-  /**
-   * Temporarily grant keyboard focus. Removes WS_EX_NOACTIVATE on Windows.
-   * The focusGuard is suspended so the focus event isn't immediately revoked.
-   */
-  requestFocus(win: BrowserWindow): void {
+  async requestFocus(win: BrowserWindow): Promise<void> {
     if (!win || win.isDestroyed()) return
 
-    this.focusAllowed = true // Suspend focus guard
-
-    // Cancel any pending guard-blur (the IPC arrived in time)
+    this.focusAllowed = true
     if (this.focusGuardTimeout) {
       clearTimeout(this.focusGuardTimeout)
       this.focusGuardTimeout = null
     }
 
     if (process.platform === "win32") {
-      win.setFocusable(true)
+      if (this.psBridge && this.bridgeReady) {
+        // AttachThreadInput path â€” WS_EX_NOACTIVATE never changes
+        const hwnd = this.getHandle(win)
+        const resp = await this.bridgeCommand(`focus:${hwnd}`)
+        // resp = "ok:<fgHwnd>:<fgThreadId>"
+        if (resp.startsWith("ok:")) {
+          const parts = resp.split(":")
+          this.savedFgHwnd = parts[1] ?? null
+          this.savedFgThreadId = parts[2] ?? null
+        }
+      } else {
+        // Bridge not ready â€” fallback (less ideal: briefly becomes foreground)
+        console.warn("[Stealth] Bridge unavailable, using fallback focus")
+        win.setFocusable(true)
+        win.focus()
+      }
+    } else {
+      win.focus()
     }
-    win.focus()
   }
-
-  /**
-   * Revoke keyboard focus. Re-adds WS_EX_NOACTIVATE on Windows,
-   * blurs the window so the exam app regains foreground status.
-   */
-  releaseFocus(win: BrowserWindow): void {
+  async releaseFocus(win: BrowserWindow): Promise<void> {
     if (!win || win.isDestroyed()) return
 
-    this.focusAllowed = false // Re-enable focus guard
-
-    win.blur()
+    this.focusAllowed = false
 
     if (process.platform === "win32") {
-      win.setFocusable(false)
+      if (this.psBridge && this.bridgeReady && this.savedFgHwnd && this.savedFgThreadId) {
+        // Detach: restore keyboard to exam window, no SetForegroundWindow
+        const hwnd = this.getHandle(win)
+        await this.bridgeCommand(`release:${hwnd}:${this.savedFgHwnd}:${this.savedFgThreadId}`)
+        this.savedFgHwnd = null
+        this.savedFgThreadId = null
+      } else if (!this.psBridge || !this.bridgeReady) {
+        // Fallback path cleanup
+        win.blur()
+        win.setFocusable(false)
+      }
+    } else {
+      win.blur()
     }
 
-    // Re-enforce content protection (focus transitions can reset WDA on some drivers)
     win.setContentProtection(true)
   }
-
-  // ─── State ────────────────────────────────────────────────────────────────
 
   isEnabled(): boolean {
     return this.enabled
@@ -370,24 +388,18 @@ export class StealthService {
 
   dispose(): void {
     this.stopWatchdog()
+    if (this.psBridge) {
+      try { this.psBridge.stdin.write("exit\n") } catch { }
+      this.psBridge.kill()
+      this.psBridge = null
+    }
   }
 
-  // ─── Focus Guard ──────────────────────────────────────────────────────────
-
-  /**
-   * Install a focus-event guard on the BrowserWindow. If the window gains
-   * focus unexpectedly (i.e. focusAllowed is false), blur it after a short
-   * grace period. The 150ms delay allows the renderer's onFocus → IPC →
-   * requestFocus() round-trip to complete and set focusAllowed=true before
-   * the blur fires. If requestFocus() arrives in time, the blur is cancelled.
-   */
   private installFocusGuard(win: BrowserWindow): void {
     win.on("focus", () => {
       if (!this.focusAllowed && this.enabled) {
-        // Cancel any pending blur (in case of rapid focus/blur cycles)
         if (this.focusGuardTimeout) clearTimeout(this.focusGuardTimeout)
 
-        // Grace period: wait for renderer IPC requestFocus() to arrive
         this.focusGuardTimeout = setTimeout(() => {
           this.focusGuardTimeout = null
           if (!this.focusAllowed && this.enabled && win && !win.isDestroyed()) {
@@ -397,8 +409,6 @@ export class StealthService {
       }
     })
   }
-
-  // ─── Private ──────────────────────────────────────────────────────────────
 
   private getHandle(win: BrowserWindow): string {
     if (!this.hwnd) {

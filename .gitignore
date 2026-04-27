@@ -36,3 +36,4 @@ pnpm-debug.log*
 # Misc
 .cache/
 .temp/
+/release

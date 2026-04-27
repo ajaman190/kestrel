@@ -1,15 +1,18 @@
 {
   "name": "kestrel",
   "version": "2.0.0",
+  "description": "Stealth AI assistant for interviews and coding sessions",
+  "author": "Kestrel",
   "private": true,
   "main": "./dist-electron/electron/main.js",
   "scripts": {
+    "postinstall": "node scripts/patch-builder.js",
     "clean": "rimraf dist dist-electron",
     "dev": "vite",
     "build:renderer": "tsc && vite build",
-    "build:electron": "tsc -p electron/tsconfig.json && cp -r electron/app-prompts dist-electron/",
-    "electron:dev": "tsc -p electron/tsconfig.json && cp -r electron/app-prompts dist-electron/ && cross-env NODE_ENV=development electron .",
-    "wait-port": "until curl -s http://127.0.0.1:5180 > /dev/null 2>&1; do sleep 0.5; done",
+    "build:electron": "tsc -p electron/tsconfig.json && node -e \"require('fs').cpSync('electron/app-prompts','dist-electron/app-prompts',{recursive:true})\"",
+    "electron:dev": "tsc -p electron/tsconfig.json && node -e \"require('fs').cpSync('electron/app-prompts','dist-electron/app-prompts',{recursive:true})\" && cross-env NODE_ENV=development electron .",
+    "wait-port": "wait-on http://localhost:5180",
     "app:dev": "concurrently \"pnpm dev -- --port 5180\" \"pnpm wait-port && pnpm electron:dev\"",
     "app:build": "pnpm clean && pnpm build:renderer && pnpm build:electron && electron-builder",
     "watch": "tsc -p electron/tsconfig.json --watch",
@@ -79,8 +82,18 @@
     "nsis": {
       "oneClick": false,
       "perMachine": false,
-      "allowToChangeInstallationDirectory": true
-    }
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Kestrel",
+      "runAfterFinish": true
+    },
+    "extraResources": [
+      {
+        "from": ".env",
+        "to": ".env"
+      }
+    ]
   },
   "dependencies": {
     "@google/generative-ai": "^0.2.1",

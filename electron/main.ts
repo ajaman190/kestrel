@@ -1,6 +1,6 @@
-// ─── Main Process Entry Point ─────────────────────────────────────────────────
-
-import { app, globalShortcut, BrowserWindow } from "electron"
+﻿import { app, globalShortcut, BrowserWindow } from "electron"
+import fs from "node:fs"
+import path from "node:path"
 import { loadConfig, EVENTS } from "./config"
 import { LLMService } from "./services/LLMService"
 import { STTService } from "./services/STTService"
@@ -11,32 +11,41 @@ import { StealthService } from "./services/StealthService"
 import { SettingsService } from "./services/SettingsService"
 import { initializeIpc } from "./ipc"
 
-// ─── Bootstrap ────────────────────────────────────────────────────────────────
-
 let capture: CaptureService
 let assistant: AssistantService
 let stealth: StealthService
 
+// Single instance lock — if already running, focus the existing window
+const gotTheLock = app.requestSingleInstanceLock()
+if (!gotTheLock) {
+  app.quit()
+} else {
+  app.on("second-instance", () => {
+    if (capture) {
+      const win = capture.getWindow()
+      if (win) {
+        if (!capture.isVisible()) capture.showWindow()
+        win.focus()
+      }
+    }
+  })
+}
+
 app.whenReady().then(async () => {
   try {
-    // 1. Load config
     const config = loadConfig()
     console.log("[Main] Config loaded")
 
-    // 2. Create services
     const llm = new LLMService(config)
     const stt = new STTService(config)
     capture = new CaptureService(config)
     const context = new ContextManager()
 
-    // Stealth (opt-in — inject into capture service)
     stealth = new StealthService()
     capture.setStealth(stealth)
 
-    // Settings (persists across restarts)
     const settings = new SettingsService()
 
-    // emit helper — sends events to renderer
     const emit = (event: string, data?: any) => {
       const win = capture.getWindow()
       if (win && !win.isDestroyed()) {
@@ -47,30 +56,26 @@ app.whenReady().then(async () => {
     assistant = new AssistantService(llm, stt, capture, context, emit, settings)
     console.log("[Main] Services initialized")
 
-    // 3. Create window
     const mainWindow = capture.createWindow()
     console.log("[Main] Window created")
 
-    // 4. Register IPC handlers
     initializeIpc(assistant, capture, llm, settings)
     console.log("[Main] IPC handlers registered")
 
-    // 5. Register keyboard shortcuts
     registerShortcuts(mainWindow, capture, assistant, emit)
     console.log("[Main] Shortcuts registered")
 
-    // 6. Create tray
     capture.createTray()
     console.log("[Main] Tray created")
 
     console.log("[Main] ✓ App ready")
+
+    setupLaunchCommand()
   } catch (error: any) {
     console.error("[Main] Fatal startup error:", error.message)
     app.quit()
   }
 })
-
-// ─── App Lifecycle ────────────────────────────────────────────────────────────
 
 app.on("window-all-closed", () => {
   if (process.platform !== "darwin") app.quit()
@@ -88,7 +93,59 @@ app.on("will-quit", () => {
   stealth?.dispose()
 })
 
-// ─── Shortcuts ────────────────────────────────────────────────────────────────
+// registers kestrel.cmd in WindowsApps (PATH) + Start Menu shortcut with Ctrl+Shift+K
+function setupLaunchCommand(): void {
+  if (!app.isPackaged) return
+  if (process.platform !== "win32") return
+
+  try {
+    const localAppData = process.env.LOCALAPPDATA || path.join(app.getPath("home"), "AppData", "Local")
+    const winAppsDir = path.join(localAppData, "Microsoft", "WindowsApps")
+
+    if (!fs.existsSync(winAppsDir)) {
+      console.log("[Main] WindowsApps dir not found — skipping launch command setup")
+      return
+    }
+
+    const cmdPath = path.join(winAppsDir, "kestrel.cmd")
+    const exePath = app.getPath("exe")
+    const cmdContent = `@echo off\r\nstart "" "${exePath}"\r\n`
+
+    const existing = fs.existsSync(cmdPath) ? fs.readFileSync(cmdPath, "utf-8") : ""
+    if (existing !== cmdContent) {
+      fs.writeFileSync(cmdPath, cmdContent, "utf-8")
+      console.log(`[Main] Launch command updated: type 'kestrel' in any terminal to reopen`)
+    }
+
+    const startMenuDir = path.join(
+      process.env.APPDATA || path.join(app.getPath("home"), "AppData", "Roaming"),
+      "Microsoft", "Windows", "Start Menu", "Programs"
+    )
+    const lnkPath = path.join(startMenuDir, "Kestrel.lnk")
+    const psScript = [
+      `$ws = New-Object -ComObject WScript.Shell`,
+      `$sc = $ws.CreateShortcut('${lnkPath.replace(/'/g, "''")}')`,
+      `$sc.TargetPath = '${exePath.replace(/'/g, "''")}'`,
+      `$sc.WorkingDirectory = '${path.dirname(exePath).replace(/'/g, "''")}'`,
+      `$sc.Hotkey = 'Ctrl+Shift+K'`,
+      `$sc.Description = 'Reopen Kestrel'`,
+      `$sc.Save()`,
+    ].join("; ")
+
+    const { execFile } = require("child_process") as typeof import("child_process")
+    execFile(
+      "powershell",
+      ["-NonInteractive", "-NoProfile", "-WindowStyle", "Hidden", "-Command", psScript],
+      { windowsHide: true },
+      (err: Error | null) => {
+        if (err) console.warn(`[Main] Shortcut setup skipped: ${err.message}`)
+        else console.log("[Main] Ctrl+Shift+K hotkey registered via Start Menu shortcut")
+      }
+    )
+  } catch (err: any) {
+    console.warn(`[Main] Launch command setup skipped: ${err.message}`)
+  }
+}
 
 function registerShortcuts(
   win: BrowserWindow,
@@ -96,12 +153,8 @@ function registerShortcuts(
   assistant: AssistantService,
   emit: (event: string, data?: any) => void
 ): void {
-  // Ctrl+B — toggle visibility
-  globalShortcut.register("CommandOrControl+B", () => {
-    capture.toggleWindow()
-  })
+  globalShortcut.register("CommandOrControl+B", () => capture.toggleWindow())
 
-  // Ctrl+H — take screenshot
   globalShortcut.register("CommandOrControl+H", async () => {
     try {
       const result = await capture.takeScreenshot()
@@ -112,30 +165,19 @@ function registerShortcuts(
     }
   })
 
-  // Ctrl+Enter — manual trigger (process/generate)
-  globalShortcut.register("CommandOrControl+Return", async () => {
-    await assistant.onManualTrigger()
-  })
+  globalShortcut.register("CommandOrControl+Return", async () => assistant.onManualTrigger())
 
-  // Ctrl+R — reset (clear context + screenshots + view)
   globalShortcut.register("CommandOrControl+R", () => {
     assistant.reset()
     emit(EVENTS.RESET_VIEW)
   })
 
-  // Ctrl+Arrow — move window
   globalShortcut.register("CommandOrControl+Left", () => capture.moveWindow("left"))
   globalShortcut.register("CommandOrControl+Right", () => capture.moveWindow("right"))
   globalShortcut.register("CommandOrControl+Up", () => capture.moveWindow("up"))
   globalShortcut.register("CommandOrControl+Down", () => capture.moveWindow("down"))
 
-  // Ctrl+Shift+Space — center and show
-  globalShortcut.register("CommandOrControl+Shift+Space", () => {
-    capture.centerAndShow()
-  })
-
-  // Ctrl+Shift+I — toggle click-through
-  globalShortcut.register("CommandOrControl+Shift+I", () => {
-    capture.toggleClickThrough()
-  })
+  globalShortcut.register("CommandOrControl+Shift+Space", () => capture.centerAndShow())
+  globalShortcut.register("CommandOrControl+Shift+I", () => capture.toggleClickThrough())
+  globalShortcut.register("CommandOrControl+Shift+M", async () => capture.togglePassthrough())
 }

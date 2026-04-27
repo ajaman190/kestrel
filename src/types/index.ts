@@ -95,6 +95,7 @@ export interface ElectronAPI {
   onTranscription: (cb: (data: { text: string; source: "system_audio" | "mic" }) => void) => () => void
   onResetView: (cb: () => void) => () => void
   onClickThroughChanged: (cb: (enabled: boolean) => void) => () => void
+  onPassthroughChanged: (cb: (enabled: boolean) => void) => () => void
 }
 
 declare global {

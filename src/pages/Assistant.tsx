@@ -14,21 +14,19 @@ function ModeSwitch({ mode, onChange }: { mode: Mode; onChange: (m: Mode) => voi
     <div className="flex items-center gap-0.5 bg-white/5 rounded-md p-0.5">
       <button
         onClick={() => onChange("autopilot")}
-        className={`px-2.5 py-1 text-[11px] font-medium rounded transition-all ${
-          mode === "autopilot"
-            ? "bg-emerald-500/20 text-emerald-400"
-            : "text-white/40 hover:text-white/70"
-        }`}
+        className={`px-2.5 py-1 text-[11px] font-medium rounded transition-all ${mode === "autopilot"
+          ? "bg-emerald-500/20 text-emerald-400"
+          : "text-white/40 hover:text-white/70"
+          }`}
       >
         Autopilot
       </button>
       <button
         onClick={() => onChange("chat")}
-        className={`px-2.5 py-1 text-[11px] font-medium rounded transition-all ${
-          mode === "chat"
-            ? "bg-blue-500/20 text-blue-400"
-            : "text-white/40 hover:text-white/70"
-        }`}
+        className={`px-2.5 py-1 text-[11px] font-medium rounded transition-all ${mode === "chat"
+          ? "bg-blue-500/20 text-blue-400"
+          : "text-white/40 hover:text-white/70"
+          }`}
       >
         Chat
       </button>
@@ -56,16 +54,71 @@ function AudioToggles({
         <button
           key={t.key}
           onClick={() => onChange(t.key, !toggles[t.key])}
-          className={`flex items-center justify-center w-7 h-7 text-xs rounded-md transition-all ${
-            toggles[t.key]
-              ? "bg-white/10 text-white/90"
-              : "text-white/30 hover:text-white/50 hover:bg-white/5"
-          }`}
+          className={`flex items-center justify-center w-7 h-7 text-xs rounded-md transition-all ${toggles[t.key]
+            ? "bg-white/10 text-white/90"
+            : "text-white/30 hover:text-white/50 hover:bg-white/5"
+            }`}
           title={`${t.label}: ${toggles[t.key] ? "ON" : "OFF"}`}
         >
           <span className="text-[13px]">{t.icon}</span>
         </button>
       ))}
+    </div>
+  )
+}
+
+function CustomSelect({
+  value,
+  options,
+  onChange,
+}: {
+  value: string
+  options: { value: string; label: string }[]
+  onChange: (val: string) => void
+}) {
+  const [open, setOpen] = useState(false)
+  const ref = useRef<HTMLDivElement>(null)
+  const selected = options.find((o) => o.value === value)
+
+  useEffect(() => {
+    if (!open) return
+    const handler = (e: MouseEvent) => {
+      if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false)
+    }
+    document.addEventListener("mousedown", handler)
+    return () => document.removeEventListener("mousedown", handler)
+  }, [open])
+
+  return (
+    <div ref={ref} className="relative">
+      <button
+        type="button"
+        onClick={async () => {
+          if (!document.hasFocus()) await window.electronAPI?.requestFocus()
+          setOpen(!open)
+        }}
+        className="w-full bg-white/5 border border-white/10 text-white/80 text-xs rounded-md px-3 py-1.5 focus:outline-none focus:border-white/20 cursor-pointer interactive text-left flex items-center justify-between"
+      >
+        <span>{selected?.label ?? value}</span>
+        <span className="text-white/30 text-[10px] ml-2">{open ? "▲" : "▼"}</span>
+      </button>
+      {open && (
+        <div className="absolute z-[100] mt-1 w-full bg-gray-900/98 border border-white/15 rounded-md shadow-2xl overflow-hidden">
+          {options.map((o) => (
+            <button
+              key={o.value}
+              type="button"
+              onClick={() => { onChange(o.value); setOpen(false) }}
+              className={`w-full text-left px-3 py-1.5 text-xs transition-all interactive ${o.value === value
+                ? "bg-blue-500/20 text-blue-300"
+                : "text-white/70 hover:bg-white/8 hover:text-white/90"
+                }`}
+            >
+              {o.label}
+            </button>
+          ))}
+        </div>
+      )}
     </div>
   )
 }
@@ -84,6 +137,8 @@ const SHORTCUTS = [
   { keys: "Ctrl+Enter", desc: "Process / Generate" },
   { keys: "Ctrl+R", desc: "Fresh session" },
   { keys: "Ctrl+←/→/↑/↓", desc: "Move window" },
+  { keys: "Ctrl+Shift+I", desc: "Mouse click-through" },
+  { keys: "Ctrl+Shift+M", desc: "Ghost mode (mouse + typing)" },
 ]
 
 function SettingsModal({
@@ -127,19 +182,11 @@ function SettingsModal({
         {/* Model */}
         <div className="mb-3">
           <label className="block text-white/50 text-[10px] uppercase tracking-wider mb-1">Model</label>
-          <select
+          <CustomSelect
             value={model}
-            onChange={(e) => setModel(e.target.value)}
-            onFocus={() => window.electronAPI?.requestFocus()}
-            onBlur={() => window.electronAPI?.releaseFocus()}
-            className="w-full bg-white/5 border border-white/10 text-white/80 text-xs rounded-md px-3 py-1.5 focus:outline-none focus:border-white/20 cursor-pointer interactive"
-          >
-            {MODEL_OPTIONS.map((m) => (
-              <option key={m.value} value={m.value} className="bg-gray-900 text-white">
-                {m.label}
-              </option>
-            ))}
-          </select>
+            options={MODEL_OPTIONS}
+            onChange={(val) => setModel(val)}
+          />
         </div>
 
         {/* Prior Context */}
@@ -148,7 +195,7 @@ function SettingsModal({
           <textarea
             value={priorContext}
             onChange={(e) => setPriorContext(e.target.value)}
-            onFocus={() => window.electronAPI?.requestFocus()}
+            onMouseDown={async () => { if (!document.hasFocus()) await window.electronAPI?.requestFocus() }}
             onBlur={() => window.electronAPI?.releaseFocus()}
             placeholder="e.g. I am a CS student preparing for interviews…"
             rows={3}
@@ -228,6 +275,12 @@ function MessageBubble({ message }: { message: Message }) {
 
 function ChatInput({ onSend, isLoading }: { onSend: (text: string) => void; isLoading: boolean }) {
   const [text, setText] = useState("")
+  const inputRef = useRef<HTMLInputElement>(null)
+
+  const handleMouseDown = async () => {
+    await window.electronAPI?.requestFocus()
+    requestAnimationFrame(() => inputRef.current?.focus())
+  }
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault()
@@ -240,10 +293,11 @@ function ChatInput({ onSend, isLoading }: { onSend: (text: string) => void; isLo
   return (
     <form onSubmit={handleSubmit} className="flex gap-1.5">
       <input
+        ref={inputRef}
         type="text"
         value={text}
         onChange={(e) => setText(e.target.value)}
-        onFocus={() => window.electronAPI?.requestFocus()}
+        onMouseDown={handleMouseDown}
         onBlur={() => window.electronAPI?.releaseFocus()}
         placeholder={isLoading ? "Thinking…" : "Type a message…"}
         disabled={isLoading}
@@ -303,12 +357,19 @@ export default function Assistant() {
 
   const [showSettings, setShowSettings] = useState(false)
   const [settings, setSettings] = useState<AppSettings>({ model: "gemini-flash", priorContext: "" })
+  const [ghostMode, setGhostMode] = useState(false)
 
   // Load settings on mount
   useEffect(() => {
     window.electronAPI?.getSettings().then((res) => {
       if (res.success && res.data) setSettings(res.data)
     })
+  }, [])
+
+  // Ghost mode — subscribe to passthrough toggle from main process
+  useEffect(() => {
+    const unsub = window.electronAPI?.onPassthroughChanged((enabled) => setGhostMode(enabled))
+    return () => unsub?.()
   }, [])
 
   const handleSaveSettings = (newSettings: AppSettings) => {
@@ -381,6 +442,18 @@ export default function Assistant() {
 
   return (
     <div ref={containerRef} className="flex flex-col h-screen relative">
+      {/* Ghost mode indicator — shown when Ctrl+Shift+M passthrough is active */}
+      {ghostMode && (
+        <div className="absolute inset-x-0 top-0 z-50 flex items-center justify-center py-1 pointer-events-none">
+          <div className="flex items-center gap-1.5 bg-amber-500/20 border border-amber-400/30 text-amber-300/90 text-[10px] font-medium px-2.5 py-1 rounded-full backdrop-blur-sm">
+            <span className="text-[11px]">👻</span>
+            <span>GHOST MODE</span>
+            <kbd className="bg-amber-400/15 border border-amber-400/20 px-1 py-0.5 rounded text-[9px] font-mono ml-0.5">Ctrl+Shift+M</kbd>
+            <span className="opacity-60">to exit</span>
+          </div>
+        </div>
+      )}
+
       {/* Settings modal */}
       <SettingsModal
         open={showSettings}
@@ -415,7 +488,7 @@ export default function Assistant() {
             title="Settings"
           >
             <svg width="12" height="12" viewBox="0 0 16 16" fill="currentColor">
-              <path d="M9.405 1.05c-.413-1.4-2.397-1.4-2.81 0l-.1.34a1.464 1.464 0 01-2.105.872l-.31-.17c-1.283-.698-2.686.705-1.987 1.987l.169.311c.446.82.023 1.841-.872 2.105l-.34.1c-1.4.413-1.4 2.397 0 2.81l.34.1a1.464 1.464 0 01.872 2.105l-.17.31c-.698 1.283.705 2.686 1.987 1.987l.311-.169a1.464 1.464 0 012.105.872l.1.34c.413 1.4 2.397 1.4 2.81 0l.1-.34a1.464 1.464 0 012.105-.872l.31.17c1.283.698 2.686-.705 1.987-1.987l-.169-.311a1.464 1.464 0 01.872-2.105l.34-.1c1.4-.413 1.4-2.397 0-2.81l-.34-.1a1.464 1.464 0 01-.872-2.105l.17-.31c.698-1.283-.705-2.686-1.987-1.987l-.311.169a1.464 1.464 0 01-2.105-.872l-.1-.34zM8 10.93a2.929 2.929 0 110-5.858 2.929 2.929 0 010 5.858z"/>
+              <path d="M9.405 1.05c-.413-1.4-2.397-1.4-2.81 0l-.1.34a1.464 1.464 0 01-2.105.872l-.31-.17c-1.283-.698-2.686.705-1.987 1.987l.169.311c.446.82.023 1.841-.872 2.105l-.34.1c-1.4.413-1.4 2.397 0 2.81l.34.1a1.464 1.464 0 01.872 2.105l-.17.31c-.698 1.283.705 2.686 1.987 1.987l.311-.169a1.464 1.464 0 012.105.872l.1.34c.413 1.4 2.397 1.4 2.81 0l.1-.34a1.464 1.464 0 012.105-.872l.31.17c1.283.698 2.686-.705 1.987-1.987l-.169-.311a1.464 1.464 0 01.872-2.105l.34-.1c1.4-.413 1.4-2.397 0-2.81l-.34-.1a1.464 1.464 0 01-.872-2.105l.17-.31c.698-1.283-.705-2.686-1.987-1.987l-.311.169a1.464 1.464 0 01-2.105-.872l-.1-.34zM8 10.93a2.929 2.929 0 110-5.858 2.929 2.929 0 010 5.858z" />
             </svg>
           </button>
 
@@ -426,7 +499,7 @@ export default function Assistant() {
             title="Exit (quit app)"
           >
             <svg width="9" height="9" viewBox="0 0 10 10" fill="currentColor">
-              <path d="M1.7 0.3a1 1 0 00-1.4 1.4L3.6 5 0.3 8.3a1 1 0 001.4 1.4L5 6.4l3.3 3.3a1 1 0 001.4-1.4L6.4 5l3.3-3.3a1 1 0 00-1.4-1.4L5 3.6 1.7 0.3z"/>
+              <path d="M1.7 0.3a1 1 0 00-1.4 1.4L3.6 5 0.3 8.3a1 1 0 001.4 1.4L5 6.4l3.3 3.3a1 1 0 001.4-1.4L6.4 5l3.3-3.3a1 1 0 00-1.4-1.4L5 3.6 1.7 0.3z" />
             </svg>
           </button>
         </div>

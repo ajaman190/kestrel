@@ -37,6 +37,7 @@ export function useAudioCapture({ source, enabled }: UseAudioCaptureOptions): Us
   const streamRef = useRef<MediaStream | null>(null)
   const audioCtxRef = useRef<AudioContext | null>(null)
   const processorRef = useRef<ScriptProcessorNode | null>(null)
+  const sourceNodeRef = useRef<MediaStreamAudioSourceNode | null>(null)
 
   // VAD state (refs for per-frame performance)
   const speechBuf = useRef<Float32Array[]>([])
@@ -168,6 +169,7 @@ export function useAudioCapture({ source, enabled }: UseAudioCaptureOptions): Us
     audioCtxRef.current = ctx
 
     const src = ctx.createMediaStreamSource(stream)
+    sourceNodeRef.current = src
     const processor = ctx.createScriptProcessor(VAD.hopSize, 1, 1)
     processorRef.current = processor
 
@@ -179,9 +181,11 @@ export function useAudioCapture({ source, enabled }: UseAudioCaptureOptions): Us
   }, [isCapturing, source, processFrame])
 
   const stop = useCallback(() => {
+    sourceNodeRef.current?.disconnect()
     processorRef.current?.disconnect()
     streamRef.current?.getTracks().forEach((t) => t.stop())
     audioCtxRef.current?.close()
+    sourceNodeRef.current = null
     processorRef.current = null
     streamRef.current = null
     audioCtxRef.current = null

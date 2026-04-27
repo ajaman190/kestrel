@@ -1,4 +1,4 @@
-// ─── Config: env loading, IPC channels, events, constants ─────────────────────
+﻿// ─── Config: env loading, IPC channels, events, constants ─────────────────────
 
 import dotenv from "dotenv"
 import fs from "node:fs"
@@ -8,15 +8,16 @@ import { app } from "electron"
 // ─── App Config ───────────────────────────────────────────────────────────────
 
 export interface AppConfig {
-  geminiApiKey: string
+  geminiApiKeys: string[]           // Support multiple Gemini keys for rotation
+  geminiRotationRequests: number    // Rotate after N requests
   groqApiKey: string | null
+  nvidiaApiKey: string | null       // NVIDIA NIM fallback for images
   deepgramApiKey: string | null
   assemblyAiApiKey: string | null
   isDev: boolean
 }
 
 export function loadConfig(): AppConfig {
-  // Load .env from multiple possible locations (packaged app vs dev)
   const possiblePaths = [
     path.join(process.cwd(), ".env"),
     path.join(__dirname, "..", ".env"),
@@ -32,24 +33,48 @@ export function loadConfig(): AppConfig {
     }
   }
 
-  const geminiApiKey = process.env.GEMINI_API_KEY
-  if (!geminiApiKey) {
+  const geminiApiKeys: string[] = []
+  const numKeys = parseInt(process.env.NUM_API_KEYS || "1", 10)
+
+  for (let i = 1; i <= numKeys; i++) {
+    const key = process.env[`GEMINI_API_KEY_${i}`]
+    if (key && key.trim() && !key.includes("your_")) {
+      geminiApiKeys.push(key.trim())
+    }
+  }
+
+  if (geminiApiKeys.length === 0) {
+    const singleKey = process.env.GEMINI_API_KEY
+    if (singleKey && singleKey.trim() && !singleKey.includes("your_")) {
+      geminiApiKeys.push(singleKey.trim())
+      console.log("[Config] Using GEMINI_API_KEY (single key mode)")
+    }
+  } else {
+    console.log(`[Config] Loaded ${geminiApiKeys.length}/${numKeys} Gemini key(s)`)
+  }
+
+  if (geminiApiKeys.length === 0) {
     throw new Error(
-      "GEMINI_API_KEY not found in .env — this is required for the assistant to work."
+      "No Gemini API keys found. Set GEMINI_API_KEY or GEMINI_API_KEY_1..N with NUM_API_KEYS=N in .env"
     )
   }
 
+  const geminiRotationRequests = parseInt(process.env.GEMINI_ROTATION_REQUESTS || "5", 10)
+
   const config: AppConfig = {
-    geminiApiKey,
+    geminiApiKeys,
+    geminiRotationRequests,
     groqApiKey: process.env.GROQ_API_KEY || null,
+    nvidiaApiKey: process.env.NVIDIA_API_KEY || null,
     deepgramApiKey: process.env.DEEPGRAM_API_KEY || null,
     assemblyAiApiKey: process.env.ASSEMBLYAI_API_KEY || null,
     isDev: process.env.NODE_ENV === "development",
   }
 
   console.log("[Config] Providers:", {
-    gemini: "✓",
+    gemini: `✓ (${geminiApiKeys.length} key${geminiApiKeys.length > 1 ? "s" : ""}, rotate every ${geminiRotationRequests} requests)`,
     groq: config.groqApiKey ? "✓" : "✗",
+    nvidia: config.nvidiaApiKey ? "✓" : "✗",
     deepgram: config.deepgramApiKey ? "✓" : "✗",
     assemblyAi: config.assemblyAiApiKey ? "✓" : "✗",
   })
@@ -113,10 +138,10 @@ export const EVENTS = {
 
   RESET_VIEW: "reset-view",
   CLICK_THROUGH_CHANGED: "click-through-changed",
+  PASSTHROUGH_CHANGED: "passthrough-changed",
 } as const
 
 // ─── System Prompts ───────────────────────────────────────────────────────────
-// Prompts are loaded from electron/app-prompts/*.md at runtime.
 
 function loadPrompt(filename: string): string {
   const promptPath = path.join(__dirname, "..", "app-prompts", filename)
